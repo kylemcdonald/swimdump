@@ -9,6 +9,8 @@
     { "pattern": "swimdump.iyoiyo.studio/", "zone_name": "iyoiyo.studio" },
     { "pattern": "swimdump.iyoiyo.studio/upload/*", "zone_name": "iyoiyo.studio" }
   ],
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "vars": { "LATE_MINUTES": "75" },
   "rules": [{ "type": "Text", "globs": ["**/*.html"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "swimdump" }]
 }

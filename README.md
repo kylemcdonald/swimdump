@@ -24,6 +24,7 @@ This is an independent archive. It is not run or endorsed by the FAA, and it mus
 - `src/collect.js` reads the queue and writes gzipped batches to disk every two seconds. A message is acknowledged only after it is synced to disk, so a crash or a full disk loses nothing that the queue still holds. On lasting trouble, or five minutes of silence, it exits and systemd restarts it.
 - `src/pack.js` takes each finished half hour, compresses it, decompresses it again to compare checksums, uploads it, and then deletes the raw files. When an upload fails, the raw files stay and it tries again.
 - `worker/` is a small Cloudflare Worker that serves the page at `/`, accepts uploads, and rebuilds the JSON lists from the bucket. The server never holds a Cloudflare credential: its upload secret can add archive files but cannot replace or delete them. R2 serves the files directly.
+- Every 15 minutes the Worker also checks the age of the newest file. If it is over 75 minutes, it sends a Telegram message, repeats it daily, and sends another when files arrive again. This covers the server, the feed and the uploads alike.
 
 The two parts are separate services, so trouble with packing does not stop collecting.
 
@@ -51,7 +52,8 @@ You need a SWIM subscription from the FAA's [SWIFT portal](https://portal.swim.f
    UPLOAD_URL=https://swimdump.example.com/upload
    UPLOAD_SECRET=...
    ```
-3. Run `deploy/deploy.sh user@host`. It installs swimpack, the two services, and a firewall that allows only SSH.
+3. Optional, for alerts: `wrangler secret put TELEGRAM_TOKEN` (from @BotFather) and `wrangler secret put TELEGRAM_CHAT` (the numeric chat id), in `worker/`.
+4. Run `deploy/deploy.sh user@host`. It installs swimpack, the two services, and a firewall that allows only SSH.
 
 Logs: `journalctl -u swimdump-collect -u swimdump-pack -f`. Tests: `npm test`, with `swimpack` on the `PATH` or in `SWIMPACK`.
 
