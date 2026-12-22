@@ -1,0 +1,15 @@
+{
+  "name": "swimdump",
+  "version": "1.0.0",
+  "description": "Continuous public archive of the FAA SWIM TFMS feeds, compressed with swimpack",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "collect": "node src/collect.js",
+    "pack": "node src/pack.js",
+    "test": "node --test"
+  },
+  "dependencies": { "solclientjs": "^10.18.4" }
+}

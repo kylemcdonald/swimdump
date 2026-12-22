@@ -1,0 +1,29 @@
+[Unit]
+Description=swimdump: Collect FAA SWIM messages
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=swimdump
+WorkingDirectory=/opt/swimdump
+ExecStart=/usr/bin/node src/collect.js
+EnvironmentFile=/etc/swimdump/collect.env
+Environment=SPOOL_DIR=/var/lib/swimdump/raw TMP_DIR=/var/lib/swimdump/tmp
+StateDirectory=swimdump
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+MemoryMax=2G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

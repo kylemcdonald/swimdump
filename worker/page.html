@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>swimdump: an archive of FAA SWIM flight data</title>
+<meta name="description" content="Every message from the FAA's SWIM TFMS flight, flow and status feeds, in half-hour files.">
+<style>
+:root{color-scheme:light dark;--bg:#fbfbf9;--fg:#1c1f23;--dim:#666c74;--line:#dcdcd6;--none:#ecece7;--c:31 95 160;--warn:#c2571a}
+@media(prefers-color-scheme:dark){:root{--bg:#14171a;--fg:#e6e7e4;--dim:#979da5;--line:#2c3136;--none:#1f2327;--c:110 175 240;--warn:#f09255}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1000px;padding:32px 20px 64px;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,sans-serif}
+h1{font-size:28px;margin:0 0 8px}h2{font-size:18px;margin:36px 0 8px}p{max-width:68ch;margin:8px 0}
+a{color:rgb(var(--c))}code,pre{font:13.5px/1.5 ui-monospace,monospace}
+pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius:6px}
+#status{color:var(--dim)}#status.late{color:var(--warn)}
+.bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap}select{font:inherit}
+.scroll{overflow-x:auto}#days{min-width:720px}
+.day,.hours{display:grid;grid-template-columns:92px 1fr 76px;gap:10px;align-items:center;font-size:13px;font-variant-numeric:tabular-nums}
+.day{height:24px}.cells,.ticks{display:grid;grid-template-columns:repeat(48,1fr);gap:2px}
+.ticks span{grid-column:span 6;color:var(--dim)}
+.cells a,.cells i{display:block;height:18px;border-radius:2px;background:var(--none)}
+.cells a.gap{box-shadow:inset 0 -3px var(--warn)}.cells a:hover,.cells a:focus-visible{outline:2px solid var(--fg)}
+.sz{text-align:right;color:var(--dim)}
+#tip{min-height:3.1em;font-size:14px;color:var(--dim);margin-top:10px}
+</style>
+<h1>swimdump</h1>
+<p>Every message from the FAA's SWIM TFMS feeds (flight data, flow information and status), in half-hour files. It covers aircraft positions, flight plans, predicted routes and traffic restrictions across US airspace.</p>
+<p id="status" role="status">Loading the list of files…</p>
+<div class="bar"><h2>Files</h2><select id="month" aria-label="Month"></select><a id="json" href="/index.json">list as JSON</a></div>
+<p>One square is half an hour, in UTC. Darker squares have more messages, and an orange edge marks a file with a gap. Select a square to download the file.</p>
+<div class="scroll"><div class="hours"><span></span><div class="ticks"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span></div><span></span></div><div id="days"></div></div>
+<p id="tip"></p>
+<h2>Reading a file</h2>
+<p>Files are compressed with <a href="https://github.com/kylemcdonald/swimpack">swimpack</a>, which makes them about 185 times smaller. Each file stands alone. Get the program from its <a href="https://github.com/kylemcdonald/swimpack/releases">releases page</a>, then:</p>
+<pre id="ex"></pre>
+<p>Expect 1 to 2 GB from a busy half hour. Each line is one message: a JSON array of the time it was received (milliseconds, UTC), its properties, and its XML.</p>
+<pre>[1797831298152,{"MessageUUID":"…","TFMDataClass":"Flight"},"&lt;?xml version=\"1.0\" …"]</pre>
+<h2>What to know</h2>
+<p>Files are sorted by when a message was received here, not by when it was sent. After an interruption the waiting messages arrive together, so a file can hold messages from before its half hour. A message can occasionally appear twice.</p>
+<p>A gap is more than ten seconds without any message. The JSON list has the exact times, along with SHA-256 checksums.</p>
+<p>This is an independent archive. It is not run or endorsed by the FAA, and it must not be used for navigation or any operational purpose. The code is <a href="https://github.com/kylemcdonald/swimdump">on GitHub</a>.</p>
+<script type="module">
+const $=(i)=>document.getElementById(i), get=async(u)=>{const r=await fetch(u);if(!r.ok)throw new Error(`${u}: ${r.status}`);return r.json()};
+const mb=(b)=>b>=1e12?(b/1e12).toFixed(1)+' TB':b>=1e9?(b/1e9).toFixed(1)+' GB':(b/1e6).toFixed(1)+' MB', n=(x)=>x.toLocaleString('en-US');
+const time=(t)=>new Date(t).toISOString().slice(11,19), el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const start=(k)=>{const s=k.slice(-22,-9);return Date.UTC(+s.slice(0,4),s.slice(4,6)-1,+s.slice(6,8),+s.slice(9,11),+s.slice(11,13))};
+function draw({month,files}){
+  $('json').href=`/${month}/index.json`;
+  const by=new Map(files.map((f)=>[start(f.key),f])), top=Math.max(...files.map((f)=>f.messages));
+  const days=[...new Set(files.map((f)=>f.key.slice(0,10)))].reverse();
+  $('days').replaceChildren(...days.map((d)=>{
+    const row=el('div','day'), cells=el('div','cells'), t0=Date.parse(d.replaceAll('/','-')); let size=0;
+    for(let i=0;i<48;i++){
+      const f=by.get(t0+i*18e5); if(!f){cells.append(el('i'));continue}
+      size+=f.bytes; const a=el('a',f.gaps.length?'gap':''); a.href='/'+f.key; a.download='';
+      a.style.background=`rgb(var(--c) / ${(.2+.8*f.messages/top).toFixed(2)})`;
+      const g=f.gaps.length?` Gaps: ${f.gaps.slice(0,4).map(([a,b])=>`${time(a)} to ${time(b)}`).join(', ')}${f.gaps.length>4?` and ${f.gaps.length-4} more`:''}.`:'';
+      const s=`${d.replaceAll('/','-')} ${time(t0+i*18e5).slice(0,5)} UTC: ${n(f.messages)} messages, ${mb(f.bytes)} (${mb(f.rawBytes)} unpacked).${g}`;
+      a.setAttribute('aria-label',s); a.onmouseenter=a.onfocus=()=>{$('tip').textContent=s}; cells.append(a);
+    }
+    row.append(el('span','',d.replaceAll('/','-')),cells,el('span','sz',mb(size))); return row;
+  }));
+  const k=files.at(-1).key, b=k.split('/').pop();
+  $('ex').textContent=`curl -O ${location.origin}/${k}\nswimpack d ${b} ${b.replace('.swimpack','.jsonl')}`;
+}
+try{
+  const top=await get('/index.json'), ms=top.months.filter((m)=>m.files), sum=(k)=>ms.reduce((a,m)=>a+m[k],0);
+  for(const m of [...ms].reverse()) $('month').append(new Option(m.month.replace('/','-'),m.month));
+  const show=async()=>draw(await get(`/${$('month').value}/index.json`));
+  $('month').onchange=()=>show().catch((e)=>{$('tip').textContent=`That month did not load (${e.message}).`});
+  const cur=await get(`/${ms.at(-1).month}/index.json`), age=(Date.now()-cur.files.at(-1).last)/6e4;
+  draw(cur);
+  $('status').textContent=`${n(sum('files'))} files, ${n(sum('messages'))} messages, ${mb(sum('bytes'))} (${mb(sum('rawBytes'))} unpacked). `+(age>75?`The newest file is ${age>2880?Math.round(age/1440)+' days':(age/60).toFixed(1)+' hours'} old, so collection may be interrupted.`:'Collection is running.');
+  $('status').classList.toggle('late',age>75);
+}catch(e){$('status').textContent=`The list of files did not load (${e.message}).`;$('status').className='late'}
+</script>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "swimdump",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "routes": [
+    { "pattern": "swimdump.iyoiyo.studio/", "zone_name": "iyoiyo.studio" },
+    { "pattern": "swimdump.iyoiyo.studio/upload/*", "zone_name": "iyoiyo.studio" }
+  ],
+  "rules": [{ "type": "Text", "globs": ["**/*.html"] }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "swimdump" }]
+}
