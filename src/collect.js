@@ -1,16 +1,20 @@
 // Reads the SWIM queue and writes every message to the spool. A message is acknowledged, and so
-// removed from the queue, only once it is on disk. Any lasting trouble ends the process; the
-// service manager starts it again, and the queue still holds whatever was not acknowledged.
+// removed from the queue, only once it is on disk. Any lasting trouble ends the process and the
+// service manager starts it again. The queue drops messages after about ten seconds, so two of
+// these run side by side: the queue shares its messages between them, and gives everything to one
+// while the other is away.
+import { execFile } from 'node:child_process';
 import solace from 'solclientjs';
 import { Spool, slotOf } from './spool.js';
 
 const env = (k) => process.env[k] || (console.error(`missing ${k}`), process.exit(2));
 const cfg = { url: env('JMS_CONNECTION_URL'), vpnName: env('MESSAGE_VPN'), userName: env('CONNECTION_USERNAME'), password: env('CONNECTION_PASSWORD') };
 const queue = env('QUEUE_NAME');
-const FLUSH_MS = 2000, SILENCE_MS = 5 * 60e3;
+const FLUSH_MS = 2000, SILENCE_MS = 30e3;
 
-const spool = new Spool(process.env.SPOOL_DIR || 'data/raw');
-await spool.recover();
+const spool = new Spool(process.env.SPOOL_DIR || 'data/raw', process.env.COLLECTOR || 'a');
+// Not awaited: a big file takes longer to repair than the queue waits.
+spool.recover().catch((e) => console.error('[spool] recovery failed, will retry at the next start:', e));
 
 let slot = slotOf(Date.now()), lines = [], unacked = [], last = Date.now(), ending = false;
 const total = { messages: 0, bytes: 0 };
@@ -57,13 +61,16 @@ const fp = new solace.SolclientFactoryProperties();
 fp.profile = solace.SolclientFactoryProfiles.version10;
 solace.SolclientFactory.init(fp);
 solace.SolclientFactory.setLogLevel(solace.LogLevel.WARN);
-const session = solace.SolclientFactory.createSession({ ...cfg, connectRetries: 5, reconnectRetries: 20, reconnectRetryWaitInMsecs: 3000, keepAliveIntervalInMsecs: 10000 });
+const session = solace.SolclientFactory.createSession({ ...cfg, connectRetries: 5, reconnectRetries: 30, reconnectRetryWaitInMsecs: 1000, keepAliveIntervalInMsecs: 2500, keepAliveIntervalsLimit: 3 });
 
 const S = solace.SessionEventCode, C = solace.MessageConsumerEventName;
 session.on(S.UP_NOTICE, () => {
   console.log('[collect] session up');
   const consumer = session.createMessageConsumer({ queueDescriptor: { name: queue, type: solace.QueueType.QUEUE }, acknowledgeMode: solace.MessageConsumerAcknowledgeMode.CLIENT });
-  consumer.on(C.UP, () => console.log('[collect] reading the queue'));
+  consumer.on(C.UP, () => {
+    console.log('[collect] reading the queue');
+    if (process.env.NOTIFY_SOCKET) execFile('systemd-notify', ['--ready'], (e) => { if (e) console.error('[collect] systemd-notify:', e.message); });
+  });
   consumer.on(C.CONNECT_FAILED_ERROR, (e) => finish(`cannot bind to the queue: ${e?.message || e}`, 1));
   consumer.on(C.DOWN_ERROR, (e) => finish(`queue lost: ${e?.message || e}`, 1));
   consumer.on(C.MESSAGE, (m) => { try { onMessage(m); } catch (e) { console.error(e); finish('cannot store a message', 1); } });
@@ -78,7 +85,7 @@ session.connect();
 
 setInterval(() => {
   try { if (!ending) flush(); } catch (e) { console.error(e); finish('cannot write to disk', 1); }
-  if (Date.now() - last > SILENCE_MS) finish('no messages for five minutes', 1);
+  if (Date.now() - last > SILENCE_MS) finish('no messages for 30 seconds', 1);
 }, FLUSH_MS);
 setInterval(() => console.log(`[collect] ${total.messages} messages, ${(total.bytes / 1e9).toFixed(2)} GB since start`), 10 * 60e3);
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => finish(s, 0));

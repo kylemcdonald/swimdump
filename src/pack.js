@@ -60,11 +60,40 @@ async function run(args, feed, onData) {
   if (code !== 0) throw new Error(`swimpack ${args[0]} failed (${code})`);
 }
 
+/** The lines of one spool file as [receive time, line]. */
+async function* linesOf(file) {
+  let rest = Buffer.alloc(0);
+  for await (const c of fs.createReadStream(file).pipe(zlib.createGunzip())) {
+    const b = rest.length ? Buffer.concat([rest, c]) : c;
+    let i = 0;
+    for (let n; (n = b.indexOf(10, i)) >= 0; i = n + 1) yield [+b.toString('latin1', i + 1, b.indexOf(44, i)), b.subarray(i, n + 1)];
+    rest = b.subarray(i);
+  }
+  if (rest.length) throw new Error(`${path.basename(file)} ends inside a line`);
+}
+
+/** All lines of `files` in order of receive time, in blocks. */
+export async function* merged(files) {
+  const heads = [];
+  for (const f of files) { const it = linesOf(f), r = await it.next(); if (!r.done) heads.push({ it, v: r.value }); }
+  let out = [], size = 0;
+  while (heads.length) {
+    let k = 0;
+    for (let i = 1; i < heads.length; i++) if (heads[i].v[0] < heads[k].v[0]) k = i;
+    const h = heads[k];
+    out.push(h.v[1]); size += h.v[1].length;
+    if (size > 1 << 20) { yield Buffer.concat(out); out = []; size = 0; }
+    const r = await h.it.next();
+    if (r.done) heads.splice(k, 1); else h.v = r.value;
+  }
+  if (size) yield Buffer.concat(out);
+}
+
 /** Compress `files` (gzipped JSON lines) into `out` and prove that it restores exactly. */
 export async function pack(stamp, files, out) {
   const from = slotOfStamp(stamp) * PERIOD, m = new Meter(from);
   await run(['c', '-', out], (async function* () {
-    for (const f of files) for await (const b of fs.createReadStream(f).pipe(zlib.createGunzip())) { m.add(b); yield b; }
+    for await (const b of merged(files)) { m.add(b); yield b; }
   })());
   const last = m.last;
   m.time(from + PERIOD);

@@ -36,7 +36,7 @@ pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius
 <p>Expect 1 to 2 GB from a busy half hour. Each line is one message: a JSON array of the time it was received (milliseconds, UTC), its properties, and its XML.</p>
 <pre>[1797831298152,{"MessageUUID":"…","TFMDataClass":"Flight"},"&lt;?xml version=\"1.0\" …"]</pre>
 <h2>What to know</h2>
-<p>Files are sorted by when a message was received here, not by when it was sent. After an interruption the waiting messages arrive together, so a file can hold messages from before its half hour. A message can occasionally appear twice.</p>
+<p>Files are sorted by when a message was received here, not by when it was sent. The FAA's queue drops messages after about ten seconds, so anything sent during a longer interruption is missing. A message can occasionally appear twice.</p>
 <p>A gap is more than ten seconds without any message. The JSON list has the exact times, along with SHA-256 checksums.</p>
 <p>This is an independent archive. It is not run or endorsed by the FAA, and it must not be used for navigation or any operational purpose. The code is <a href="https://github.com/kylemcdonald/swimdump">on GitHub</a>.</p>
 <script type="module">

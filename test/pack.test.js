@@ -72,6 +72,21 @@ test('a crash loses nothing that was synced, and an outage keeps the raw files',
   assert.deepEqual(u.meta.gaps, [[SLOT * PERIOD + 1199e3, (SLOT + 1) * PERIOD]]);
 });
 
+test('two collectors share a spool: neither touches the other\'s files, and their lines are merged by time', async () => {
+  const d = tmp(), all = make(1801, 999), a = new Spool(d, 'a'), b = new Spool(d, 'b');
+  for (let i = 0; i < all.length; i += 100) {
+    const part = all.slice(i, i + 100);
+    a.write(SLOT, part.filter((_, k) => k % 3 === 0)); b.write(SLOT, part.filter((_, k) => k % 3));
+  }
+  a.close();
+  await new Spool(d, 'a').recover();
+  assert.equal(ready(d).length, 0); // b is still writing
+  b.close();
+  const { got } = await packOnce(d);
+  assert.equal(got[0].meta.rawSha256, crypto.createHash('sha256').update(all.join('')).digest('hex'));
+  assert.deepEqual(got[0].meta.gaps, []);
+});
+
 test('silences are reported', async () => {
   const d = tmp(), s = new Spool(d), t = SLOT * PERIOD;
   s.write(SLOT, [line(0, t + 20e3), line(1, t + 25e3), line(2, t + 60e3), line(3, t + PERIOD - 1)].slice(0, 3));

@@ -18,5 +18,8 @@ sudo install -m644 /opt/swimdump/deploy/nftables.conf /etc/nftables.conf
 sudo systemctl enable -q nftables; sudo nft -f /etc/nftables.conf
 sudo install -m644 /opt/swimdump/deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable -q swimdump-collect swimdump-pack
-sudo systemctl restart swimdump-collect swimdump-pack"
+sudo systemctl enable -q swimdump-collect@a swimdump-collect@b swimdump-pack
+# One collector at a time, each only once the other is reading: the queue keeps messages for just ten seconds.
+sudo systemctl restart swimdump-collect@a
+sudo systemctl restart swimdump-collect@b
+sudo systemctl restart swimdump-pack"

@@ -1,8 +1,9 @@
 // The raw spool: one or more gzip files per half hour of receive time.
 //
-//   20261222-0930.1797931234567.jsonl.gz.open   being written
-//   20261222-0930.1797931234567.jsonl.gz        complete, ready to pack
+//   20261222-0930.1797931234567.a.jsonl.gz.open   being written by collector "a"
+//   20261222-0930.1797931234567.a.jsonl.gz        complete, ready to pack
 //
+// Several collectors can share the directory: each has its own name and touches only its own files.
 // Every batch is its own gzip member and is synced to disk before `write` returns, so a crash
 // can only tear the last member, whose messages were never acknowledged.
 import fs from 'node:fs';
@@ -13,18 +14,18 @@ export const PERIOD = 30 * 60e3;
 export const slotOf = (ms) => Math.floor(ms / PERIOD);
 export const stamp = (slot) => new Date(slot * PERIOD).toISOString().slice(0, 16).replace(/-|:/g, '').replace('T', '-');
 export const slotOfStamp = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(9, 11), +s.slice(11, 13)) / PERIOD;
-const NAME = /^(\d{8}-\d{4})\.\d+\.jsonl\.gz(\.open)?$/;
+const NAME = /^(\d{8}-\d{4})\.\d+\.\w+\.jsonl\.gz(\.open)?$/;
 
 const syncDir = (dir) => { const d = fs.openSync(dir, 'r'); fs.fsyncSync(d); fs.closeSync(d); };
 
 export class Spool {
-  constructor(dir) { this.dir = dir; this.cur = null; fs.mkdirSync(dir, { recursive: true }); }
+  constructor(dir, who = 'a') { this.dir = dir; this.end = `.${who}.jsonl.gz.open`; this.cur = null; fs.mkdirSync(dir, { recursive: true }); }
 
   /** Append lines received during `slot` and sync them to disk. */
   write(slot, lines) {
     if (this.cur?.slot !== slot) {
       this.close();
-      const file = path.join(this.dir, `${stamp(slot)}.${Date.now()}.jsonl.gz.open`);
+      const file = path.join(this.dir, `${stamp(slot)}.${Date.now()}${this.end}`);
       this.cur = { slot, file, fd: fs.openSync(file, 'wx') };
       syncDir(this.dir);
     }
@@ -42,11 +43,12 @@ export class Spool {
     this.cur = null;
   }
 
-  /** Finish files left open by a crash: keep every complete line, drop a torn end. */
+  /** Finish files left open by a crash: keep every complete line, drop a torn end. Call it before
+      the first write; it lists the files at once, so writing can start while it runs. */
   async recover() {
     for (const n of fs.readdirSync(this.dir)) {
-      if (n.endsWith('.tmp')) fs.unlinkSync(path.join(this.dir, n));
-      if (!n.endsWith('.open')) continue;
+      if (n.endsWith(this.end + '.tmp')) fs.rmSync(path.join(this.dir, n), { force: true });
+      if (!n.endsWith(this.end)) continue;
       const file = path.join(this.dir, n), tmp = file + '.tmp', out = fs.openSync(tmp, 'w');
       let rest = Buffer.alloc(0), kept = 0;
       try {

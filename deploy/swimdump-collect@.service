@@ -1,20 +1,24 @@
 [Unit]
-Description=swimdump: Collect FAA SWIM messages
+Description=swimdump: Collect FAA SWIM messages (%i)
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+# Started means reading the queue, so a deploy can restart one collector after the other.
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=60
 User=swimdump
 WorkingDirectory=/opt/swimdump
 ExecStart=/usr/bin/node src/collect.js
 EnvironmentFile=/etc/swimdump/collect.env
-Environment=SPOOL_DIR=/var/lib/swimdump/raw TMP_DIR=/var/lib/swimdump/tmp
+Environment=COLLECTOR=%i SPOOL_DIR=/var/lib/swimdump/raw TMP_DIR=/var/lib/swimdump/tmp
 StateDirectory=swimdump
 Restart=always
-RestartSec=10
+RestartSec=2
 TimeoutStopSec=30
-MemoryMax=2G
+MemoryMax=1G
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
