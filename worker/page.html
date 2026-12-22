@@ -13,8 +13,8 @@ h1{font-size:28px;margin:0 0 8px}h2{font-size:18px;margin:36px 0 8px}p{max-width
 a{color:rgb(var(--c))}code,pre{font:13.5px/1.5 ui-monospace,monospace}
 pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius:6px}
 #status{color:var(--dim)}#status.late{color:var(--warn)}
-.bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap}select{font:inherit}
-.scroll{overflow-x:auto}#days{min-width:720px}
+.bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:32px}.bar h2{margin:0}select{font:inherit}
+.scroll{overflow-x:auto}#days,.hours{min-width:720px}
 .day,.hours{display:grid;grid-template-columns:92px 1fr 76px;gap:10px;align-items:center;font-size:13px;font-variant-numeric:tabular-nums}
 .day{height:24px}.cells,.ticks{display:grid;grid-template-columns:repeat(48,1fr);gap:2px}
 .ticks span{grid-column:span 6;color:var(--dim)}
@@ -27,7 +27,7 @@ pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius
 <p>Every message from the FAA's SWIM TFMS feeds (flight data, flow information and status), in half-hour files. It covers aircraft positions, flight plans, predicted routes and traffic restrictions across US airspace.</p>
 <p id="status" role="status">Loading the list of files…</p>
 <div class="bar"><h2>Files</h2><select id="month" aria-label="Month"></select><a id="json" href="/index.json">list as JSON</a></div>
-<p>One square is half an hour, in UTC. Darker squares have more messages, and an orange edge marks a file with a gap. Select a square to download the file.</p>
+<p>One square is half an hour, in UTC. Stronger color means more messages, and an orange edge marks a file with a gap. Select a square to download the file.</p>
 <div class="scroll"><div class="hours"><span></span><div class="ticks"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span></div><span></span></div><div id="days"></div></div>
 <p id="tip"></p>
 <h2>Reading a file</h2>
