@@ -1,5 +1,5 @@
 // Runs in front of the public bucket: shows the page at / and takes uploads at /upload/<key>.
-// Everything else on the domain is passed on to R2, unless PUBLIC in wrangler.jsonc is not "on". An uploaded archive file can be
+// Everything else on the domain is passed on to R2, unless PUBLIC in wrangler.jsonc is not "on": then the whole site needs a password. An uploaded archive file can be
 // neither replaced nor deleted from here.
 //
 // The public bucket holds only files that were filtered with the FAA's LADD list. A second bucket
@@ -11,28 +11,60 @@ const KEY = /^\d{4}\/\d\d\/\d\d\/\d{8}-\d{4}\.swimpack$/;
 const LADD_DAYS = 43; // the same limit as in src/ladd.js
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
 
-async function allowed(req, env) {
+async function same(x, y) {
   const h = async (s) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
-  const [a, b] = await Promise.all([h(req.headers.get('authorization') || ''), h(`Bearer ${env.UPLOAD_SECRET}`)]);
-  return !!env.UPLOAD_SECRET && crypto.subtle.timingSafeEqual(a, b);
+  const [a, b] = await Promise.all([h(x), h(y)]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+const allowed = async (req, env) => !!env.UPLOAD_SECRET && same(req.headers.get('authorization') || '', `Bearer ${env.UPLOAD_SECRET}`);
+/** Does the browser send the site's password? Any user name will do. */
+async function knows(req, env) {
+  const m = /^Basic (.+)$/i.exec(req.headers.get('authorization') || '');
+  let text = ''; try { text = atob(m?.[1] ?? ''); } catch { /* not base64 */ }
+  return !!env.SITE_PASSWORD && text.includes(':') && same(text.slice(text.indexOf(':') + 1), env.SITE_PASSWORD);
 }
 
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
 const put = (env, key, o) => env.BUCKET.put(key, JSON.stringify(o), { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=60' } });
 
 // The listing is rebuilt from the bucket after every upload, so it cannot drift from it.
-async function reindex(env, month) {
+async function filesOf(bucket, prefix, skip = 0) {
   const files = [];
   for (let cursor; ;) {
-    const l = await env.BUCKET.list({ prefix: `${month}/`, include: ['customMetadata'], cursor });
-    for (const o of l.objects) if (KEY.test(o.key)) files.push({ key: o.key, bytes: o.size, ...JSON.parse(o.customMetadata.meta) });
-    if (!l.truncated) break;
+    const l = await bucket.list({ prefix, include: ['customMetadata'], cursor });
+    for (const o of l.objects) if (KEY.test(o.key.slice(skip))) files.push({ key: o.key.slice(skip), bytes: o.size, ...JSON.parse(o.customMetadata.meta) });
+    if (!l.truncated) return files;
     cursor = l.cursor;
   }
+}
+const summary = (month, files) => {
+  const sum = (k) => files.reduce((a, f) => a + f[k], 0);
+  return { month, files: files.length, bytes: sum('bytes'), rawBytes: sum('rawBytes'), messages: sum('messages') };
+};
+
+// What someone with the password sees: the held, unfiltered half hours along with the public files.
+async function held(req, env, key) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'not found' }, 404);
+  const no = { 'cache-control': 'private, no-store' };
+  const list = /^(?:(\d{4}\/\d\d)\/)?index\.json$/.exec(key);
+  if (list) {
+    const at = list[1] ? `${list[1]}/` : '', [a, b] = await Promise.all([filesOf(env.BUCKET, at), filesOf(env.PRIVATE, `full/${at}`, 5)]);
+    const files = [...new Map([...a, ...b].map((f) => [f.key, f])).values()].sort((x, y) => (x.key < y.key ? -1 : 1));
+    if (list[1]) return Response.json({ month: list[1], files }, { headers: no });
+    const months = Map.groupBy(files, (f) => f.key.slice(0, 7));
+    return Response.json({ months: [...months].map(([m, f]) => summary(m, f)), updated: Date.now() }, { headers: no });
+  }
+  if (!KEY.test(key)) return json({ error: 'not found' }, 404);
+  const o = await env.PRIVATE.get(`full/${key}`) ?? await env.BUCKET.get(key);
+  if (!o) return json({ error: 'not found' }, 404);
+  return new Response(req.method === 'HEAD' ? null : o.body, { headers: { ...no, 'content-type': 'application/octet-stream', 'content-length': o.size, etag: o.httpEtag } });
+}
+
+async function reindex(env, month) {
+  const files = await filesOf(env.BUCKET, `${month}/`);
   await put(env, `${month}/index.json`, { month, files });
   const top = await (await env.BUCKET.get('index.json'))?.json() ?? { months: [] };
-  const sum = (k) => files.reduce((a, f) => a + f[k], 0);
-  top.months = [...top.months.filter((m) => m.month !== month), { month, files: files.length, bytes: sum('bytes'), rawBytes: sum('rawBytes'), messages: sum('messages') }].sort((a, b) => (a.month < b.month ? -1 : 1));
+  top.months = [...top.months.filter((m) => m.month !== month), summary(month, files)].sort((a, b) => (a.month < b.month ? -1 : 1));
   top.updated = Date.now();
   await put(env, 'index.json', top);
 }
@@ -83,9 +115,14 @@ export default {
   },
   async fetch(req, env) {
     const p = new URL(req.url).pathname;
-    // While PUBLIC is not "on", nothing but uploads gets through to the bucket.
-    if (env.PUBLIC !== 'on' && !p.startsWith('/upload/')) return new Response('swimdump is offline while the archive is being revised.\n', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '86400' } });
-    if (p === '/' && (req.method === 'GET' || req.method === 'HEAD')) return new Response(page.replace('<!--NOTICE-->', env.NOTICE ? `<p id="notice">${env.NOTICE}</p>` : ''), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+    // While PUBLIC is not "on", everything but uploads needs the password.
+    const gated = env.PUBLIC !== 'on' && !p.startsWith('/upload/');
+    if (gated) {
+      if (new URL(req.url).protocol !== 'https:') return Response.redirect(req.url.replace(/^http:/, 'https:'), 301);
+      if (!await knows(req, env)) return new Response('swimdump is private for now.\n', { status: 401, headers: { 'www-authenticate': 'Basic realm="swimdump", charset="UTF-8"', 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+      if (p !== '/') return await held(req, env, p.slice(1));
+    }
+    if (p === '/' && (req.method === 'GET' || req.method === 'HEAD')) return new Response(page.replace('<!--NOTICE-->', env.NOTICE ? `<p id="notice">${env.NOTICE}</p>` : ''), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': gated ? 'private, no-store' : 'public, max-age=300' } });
     if (!p.startsWith('/upload/')) return fetch(req); // on to the public bucket
     if (req.method !== 'PUT') return json({ error: 'not found' }, 404);
     if (!await allowed(req, env)) return json({ error: 'not allowed' }, 403);

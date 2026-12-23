@@ -11,9 +11,9 @@
     { "pattern": "swimdump.iyoiyo.studio/*", "zone_name": "iyoiyo.studio" }
   ],
   "triggers": { "crons": ["*/15 * * * *"] },
-  "vars": { "LATE_MINUTES": "75", "PUBLIC": "on",
+  "vars": { "LATE_MINUTES": "75", "PUBLIC": "off",
     // Shown at the top of the page. Announce planned interruptions here.
-    "NOTICE": "The archive is being filtered to leave out aircraft whose owners asked for privacy. Files will return when that is done. Collection continues." },
+    "NOTICE": "Private for now. The files below are not filtered yet and still contain aircraft whose owners asked for privacy, so do not share them or the password." },
   "rules": [{ "type": "Text", "globs": ["**/*.html"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "swimdump" }, { "binding": "PRIVATE", "bucket_name": "swimdump-private" }]
 }
