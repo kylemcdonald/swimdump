@@ -1,7 +1,7 @@
 {
   "name": "swimdump",
   "version": "1.0.0",
-  "description": "Continuous public archive of the FAA SWIM TFMS feeds, compressed with swimpack",
+  "description": "Independent, filtered archive of US flight and traffic flow messages, compressed with swimpack",
   "private": true,
   "type": "module",
   "license": "MIT",

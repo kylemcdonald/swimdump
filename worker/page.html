@@ -2,8 +2,8 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>swimdump: an archive of FAA SWIM flight data</title>
-<meta name="description" content="Every message from the FAA's SWIM TFMS flight, flow and status feeds, in half-hour files.">
+<title>swimdump: an independent archive of US flight and traffic flow messages</title>
+<meta name="description" content="An independent, filtered archive of US flight, traffic flow and status messages, in half-hour files.">
 <style>
 :root{color-scheme:light dark;--bg:#fbfbf9;--fg:#1c1f23;--dim:#666c74;--line:#dcdcd6;--none:#ecece7;--c:31 95 160;--warn:#c2571a}
 @media(prefers-color-scheme:dark){:root{--bg:#14171a;--fg:#e6e7e4;--dim:#979da5;--line:#2c3136;--none:#1f2327;--c:110 175 240;--warn:#f09255}}
@@ -12,6 +12,7 @@ body{margin:0 auto;max-width:1000px;padding:32px 20px 64px;background:var(--bg);
 h1{font-size:28px;margin:0 0 8px}h2{font-size:18px;margin:36px 0 8px}p{max-width:68ch;margin:8px 0}
 a{color:rgb(var(--c))}code,pre{font:13.5px/1.5 ui-monospace,monospace}
 pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius:6px}
+#notice{padding:10px 14px;border:1px solid var(--warn);border-radius:6px}
 #status{color:var(--dim)}#status.late{color:var(--warn)}
 .bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:32px}.bar h2{margin:0}select{font:inherit}
 .scroll{overflow-x:auto}#days,.hours{min-width:720px}
@@ -24,21 +25,26 @@ pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius
 #tip{min-height:3.1em;font-size:14px;color:var(--dim);margin-top:10px}
 </style>
 <h1>swimdump</h1>
-<p>Every message from the FAA's SWIM TFMS feeds (flight data, flow information and status), in half-hour files. It covers aircraft positions, flight plans, predicted routes and traffic restrictions across US airspace.</p>
+<p>An independent archive of messages about flights and traffic flow in US airspace, in half-hour files: aircraft positions, flight plans, predicted routes and traffic restrictions. Aircraft whose owners asked for privacy are left out.</p>
+<!--NOTICE-->
 <p id="status" role="status">Loading the list of files…</p>
-<div class="bar"><h2>Files</h2><select id="month" aria-label="Month"></select><a id="json" href="/index.json">list as JSON</a></div>
+<div class="files"><div class="bar"><h2>Files</h2><select id="month" aria-label="Month"></select><a id="json" href="/index.json">list as JSON</a></div>
 <p>One square is half an hour, in UTC. Stronger color means more messages, and an orange edge marks a file with a gap. Select a square to download the file.</p>
 <div class="scroll"><div class="hours"><span></span><div class="ticks"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span></div><span></span></div><div id="days"></div></div>
-<p id="tip"></p>
+<p id="tip"></p></div>
 <h2>Reading a file</h2>
 <p>Files are compressed with <a href="https://github.com/kylemcdonald/swimpack">swimpack</a>, which makes them about 185 times smaller. Each file stands alone. Get the program from its <a href="https://github.com/kylemcdonald/swimpack/releases">releases page</a>, then:</p>
-<pre id="ex"></pre>
+<pre id="ex">swimpack d FILE.swimpack FILE.jsonl</pre>
 <p>Expect 1 to 2 GB from a busy half hour. Each line is one message: a JSON array of the time it was received (milliseconds, UTC), its properties, and its XML.</p>
 <pre>[1797831298152,{"MessageUUID":"…","TFMDataClass":"Flight"},"&lt;?xml version=\"1.0\" …"]</pre>
+<h2>Terms of use</h2>
+<p>This is not FAA data. The messages were received through a SWIM subscription, then filtered and repackaged here. The FAA does not run, endorse or vouch for this archive. It must not be used for navigation or any other operational purpose, or as the sole source for anything related to aviation safety, law enforcement or a court case.</p>
+<p>Aircraft on the FAA's list for limiting displayed data (<a href="https://www.faa.gov/pilots/ladd">LADD</a>) are removed. The list changes every month, and files are replaced when aircraft join it. If you show or pass on anything from here, you must also leave out the aircraft on the current list, so use the latest version of each file.</p>
 <h2>What to know</h2>
-<p>Files are sorted by when a message was received here, not by when it was sent. The FAA's queue drops messages after about ten seconds, so anything sent during a longer interruption is missing. A message can occasionally appear twice.</p>
+<p>A message often covers several flights, and only the withheld ones are cut out of it. So a message can hold fewer flights than were sent, and some messages are missing altogether.</p>
+<p>Files are sorted by when a message was received here, not by when it was sent. The queue drops messages after about ten seconds, so anything sent during a longer interruption is missing. A message can occasionally appear twice.</p>
 <p>A gap is more than ten seconds without any message. The JSON list has the exact times, along with SHA-256 checksums.</p>
-<p>This is an independent archive. It is not run or endorsed by the FAA, and it must not be used for navigation or any operational purpose. The code is <a href="https://github.com/kylemcdonald/swimdump">on GitHub</a>.</p>
+<p>Planned interruptions are announced at the top of this page, and unplanned ones show as gaps or missing squares. The code is <a href="https://github.com/kylemcdonald/swimdump">on GitHub</a>.</p>
 <script type="module">
 const $=(i)=>document.getElementById(i), get=async(u)=>{const r=await fetch(u);if(!r.ok)throw new Error(`${u}: ${r.status}`);return r.json()};
 const mb=(b)=>b>=1e12?(b/1e12).toFixed(1)+' TB':b>=1e9?(b/1e9).toFixed(1)+' GB':(b/1e6).toFixed(1)+' MB', n=(x)=>x.toLocaleString('en-US');
@@ -65,6 +71,7 @@ function draw({month,files}){
 }
 try{
   const top=await get('/index.json'), ms=top.months.filter((m)=>m.files), sum=(k)=>ms.reduce((a,m)=>a+m[k],0);
+  if(!ms.length){for(const e of document.querySelectorAll('.files'))e.hidden=true;throw 0}
   for(const m of [...ms].reverse()) $('month').append(new Option(m.month.replace('/','-'),m.month));
   const show=async()=>draw(await get(`/${$('month').value}/index.json`));
   $('month').onchange=()=>show().catch((e)=>{$('tip').textContent=`That month did not load (${e.message}).`});
@@ -72,6 +79,6 @@ try{
   draw(cur);
   $('status').textContent=`${n(sum('files'))} files, ${n(sum('messages'))} messages, ${mb(sum('bytes'))} (${mb(sum('rawBytes'))} unpacked). `+(age>75?`The newest file is ${age>2880?Math.round(age/1440)+' days':(age/60).toFixed(1)+' hours'} old, so collection may be interrupted.`:'Collection is running.');
   $('status').classList.toggle('late',age>75);
-}catch(e){$('status').textContent=`The list of files did not load (${e.message}).`;$('status').className='late'}
+}catch(e){$('status').textContent=e?`The list of files did not load (${e.message}).`:'No files are public right now.';$('status').className='late'}
 </script>
 </html>

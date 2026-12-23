@@ -29,7 +29,7 @@ test('an open file is not ready, a closed one is, and the current half hour neve
 });
 
 /** Runs the packer once against a server that stores uploads, or refuses them. */
-async function packOnce(d, refuse = false) {
+async function packOnce(d, refuse = false, env = {}) {
   const got = [];
   const srv = http.createServer(async (req, res) => {
     const b = []; for await (const c of req) b.push(c);
@@ -39,7 +39,7 @@ async function packOnce(d, refuse = false) {
     res.end(JSON.stringify({ size: body.length, sha256: crypto.createHash('sha256').update(body).digest('hex') }));
   }).listen(0, '127.0.0.1');
   await once(srv, 'listening');
-  const p = spawn(process.execPath, ['src/pack.js', '--once'], { stdio: 'ignore', env: { ...process.env, SPOOL_DIR: d, TMP_DIR: tmp(), UPLOAD_URL: `http://127.0.0.1:${srv.address().port}/upload`, UPLOAD_SECRET: 's' } });
+  const p = spawn(process.execPath, ['src/pack.js', '--once'], { stdio: 'ignore', env: { ...process.env, SPOOL_DIR: d, TMP_DIR: tmp(), UPLOAD_URL: `http://127.0.0.1:${srv.address().port}/upload`, UPLOAD_SECRET: 's', LADD_DIR: '/nonexistent', ...env } });
   const [code] = await once(p, 'close');
   srv.close();
   return { code, got };
@@ -64,7 +64,7 @@ test('a crash loses nothing that was synced, and an outage keeps the raw files',
   assert.equal(code, 0);
   assert.equal(ready(d).length, 0);
   const [u] = got, all = a.join('') + b.join('');
-  assert.equal(u.url, '/upload/2026/01/01/20260101-0930.swimpack');
+  assert.equal(u.url, '/upload/full/2026/01/01/20260101-0930.swimpack');
   assert.equal(u.auth, 'Bearer s');
   assert.equal(u.meta.messages, 1200);
   assert.equal(u.meta.rawBytes, Buffer.byteLength(all));
@@ -85,6 +85,24 @@ test('two collectors share a spool: neither touches the other\'s files, and thei
   const { got } = await packOnce(d);
   assert.equal(got[0].meta.rawSha256, crypto.createHash('sha256').update(all.join('')).digest('hex'));
   assert.deepEqual(got[0].meta.gaps, []);
+});
+
+test('with a LADD list the half hour is split in two, and nothing listed is in the public part', async () => {
+  const d = tmp(), ladd = tmp(), t = SLOT * PERIOD, today = new Date().toISOString().slice(0, 10);
+  const names = Array.from({ length: 1000 }, (_, i) => `N${1000 + i}A`);
+  fs.writeFileSync(`${ladd}/${today}.csv`, names.join('\n'));
+  const l = (i, id) => JSON.stringify([t + i, {}, `<f:fltdMessage acid="${id}" flightRef="${i}"></f:fltdMessage>`]) + '\n';
+  const s = new Spool(d);
+  s.write(SLOT, [l(1, 'SWA1'), l(2, 'N1500A'), l(3, 'DAL2')]); s.close();
+  const work = tmp(), { code, got } = await packOnce(d, false, { LADD_DIR: ladd, TMP_DIR: work });
+  assert.equal(code, 0);
+  const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
+  assert.deepEqual(got.map((g) => [g.url, g.meta.messages, g.meta.rawSha256, g.meta.ladd]), [
+    ['/upload/private/2026/01/01/20260101-0930.swimpack', 1, sha(l(2, 'N1500A')), today],
+    ['/upload/2026/01/01/20260101-0930.swimpack', 2, sha(l(1, 'SWA1') + l(3, 'DAL2')), today],
+  ]);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(work + '/withheld.json'))), ['2']);
+  assert.deepEqual(fs.readdirSync(work), ['withheld.json']);
 });
 
 test('silences are reported', async () => {

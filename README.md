@@ -1,8 +1,14 @@
 # swimdump
 
-A continuous public archive of the FAA's SWIM TFMS feeds (flight data, flow information and status), at **https://swimdump.iyoiyo.studio**.
+An independent, continuous archive of messages about flights and traffic flow in US airspace, at **https://swimdump.iyoiyo.studio**.
 
-It listens to a SWIM queue around the clock, compresses each half hour with [swimpack](https://github.com/kylemcdonald/swimpack), and stores the files in a public Cloudflare R2 bucket.
+It listens to a SWIM queue (the TFMS flight, flow and status messages) around the clock, takes out the aircraft whose owners asked for privacy, compresses each half hour with [swimpack](https://github.com/kylemcdonald/swimpack), and stores the files in a public Cloudflare R2 bucket.
+
+## Terms of use
+
+- This is not FAA data. The messages were received through a SWIM subscription, then filtered and repackaged. The FAA does not run, endorse or vouch for this archive.
+- It must not be used for navigation or any other operational purpose, or as the sole source for anything related to aviation safety, law enforcement or a court case.
+- Aircraft on the FAA's [LADD](https://www.faa.gov/pilots/ladd) list are removed. If you show or pass on anything from here, you must also leave out the aircraft on the current list. Files are replaced when aircraft join the list, so use the latest version of each.
 
 ## Using the archive
 
@@ -16,16 +22,34 @@ swimpack d 20261221-1400.swimpack 20261221-1400.jsonl
 - A gap is a silence of more than ten seconds, given as `[from, to]`. The feed itself does not pause that long.
 - Each line of an unpacked file is `[receiveMs,{properties},"<xml>"]`.
 - The queue drops messages after about ten seconds, so whatever was sent during a longer interruption is missing. A message can occasionally appear twice, because the queue sends it again if the connection drops before it was acknowledged.
-
-This is an independent archive. It is not run or endorsed by the FAA, and it must not be used for navigation or any operational purpose.
+- A message often covers several flights. Withheld flights are cut out of it, so it can hold fewer flights than were sent. A message about withheld flights only is missing.
 
 ## How it works
 
 - `src/collect.js` reads the queue and writes gzipped batches to disk every two seconds. A message is acknowledged only after it is synced to disk, so a crash never loses one that the queue considers delivered. On lasting trouble, or 30 seconds of silence, it exits and systemd restarts it.
 - The queue drops messages that wait longer than about ten seconds. Two collectors therefore run side by side and share the queue; when one stops, the other gets everything. The deploy script restarts them one after the other.
-- `src/pack.js` takes each finished half hour, merges the collectors' files by receive time, compresses it, decompresses it again to compare checksums, uploads it, and then deletes the raw files. When an upload fails, the raw files stay and it tries again.
-- `worker/` is a small Cloudflare Worker that serves the page at `/`, accepts uploads, and rebuilds the JSON lists from the bucket. The server never holds a Cloudflare credential: its upload secret can add archive files but cannot replace or delete them. R2 serves the files directly.
+- `src/pack.js` takes each finished half hour, merges the collectors' files by receive time, splits it by the LADD list (see below), compresses both parts, decompresses them again to compare checksums, uploads them, and then deletes the raw files. When an upload fails, the raw files stay and it tries again.
+- `worker/` is a small Cloudflare Worker that serves the page at `/`, accepts uploads, and rebuilds the JSON lists from the bucket. Files without a recent LADD list go to the private bucket. The server never holds a Cloudflare credential: its upload secret can add archive files but cannot replace or delete them. Setting `PUBLIC` to `off` in `worker/wrangler.jsonc` takes everything offline at once while uploads go on.
 - Every 15 minutes the Worker also checks the age of the newest file. If it is over 75 minutes, it sends a Telegram message, repeats it daily, and sends another when files arrive again. This covers the server, the feed and the uploads alike.
+
+## Leaving out LADD aircraft
+
+`src/ladd.js` compares every message with the FAA's list of registrations and call signs:
+
+- Each flight in a message is checked on its own and cut out if it is listed. If a listed aircraft is named anywhere else in a message, such as in an advisory, the whole message is withheld.
+- Prefixes count (`LN123AB` is `N123AB`), and so do padded flight numbers. A flight that changes its call sign stays withheld.
+- The untouched original of every withheld or trimmed message goes into a second file, in a private bucket without a public address.
+- A second, separate check reads the finished public file and stops the upload if it finds a listed call sign.
+- Without a list, or with one older than 43 days, nothing is published. Half hours are then kept whole in the private bucket. The Worker enforces this too, and sends a Telegram reminder when the list is over 35 days old.
+
+The FAA publishes a new list on the first Thursday of each month, and it must be applied within five business days:
+
+1. Download "IndustryLADD" from the FAA's ADX portal. Access is given by the LADD office.
+2. Save it as `data/ladd/YYYY-MM-DD.csv`, with the day it was published. Keep the older ones: what was recorded while an aircraft was listed stays private. Never commit or publish a list.
+3. `deploy/ladd.sh user@host` copies the lists to the server, which uses them from the next half hour on.
+4. `node tools/archive.js` splits the half hours that were held back, and filters the older public files again. It needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, so run it on your own computer. Try `--dry-run` first.
+
+## Services
 
 Collecting and packing are separate services, so trouble with packing does not stop collecting.
 
@@ -36,6 +60,7 @@ You need a SWIM subscription from the FAA's [SWIFT portal](https://portal.swim.f
 1. Change the domain and bucket name in `worker/wrangler.jsonc`, create the bucket, and connect the domain to it:
    ```
    wrangler r2 bucket create swimdump
+   wrangler r2 bucket create swimdump-private
    wrangler r2 bucket domain add swimdump --domain swimdump.example.com --zone-id ZONE_ID
    cd worker && wrangler deploy && wrangler secret put UPLOAD_SECRET
    wrangler r2 bucket cors set swimdump --file cors.json

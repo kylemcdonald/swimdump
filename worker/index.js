@@ -1,9 +1,14 @@
 // Runs in front of the public bucket: shows the page at / and takes uploads at /upload/<key>.
-// Everything else on the domain is served by R2 directly. An uploaded archive file can be
+// Everything else on the domain is passed on to R2, unless PUBLIC in wrangler.jsonc is not "on". An uploaded archive file can be
 // neither replaced nor deleted from here.
+//
+// The public bucket holds only files that were filtered with the FAA's LADD list. A second bucket
+// without any public address holds the rest: private/ has the messages that were taken out, and
+// full/ has half hours that could not be split because there was no current list.
 import page from './page.html';
 
 const KEY = /^\d{4}\/\d\d\/\d\d\/\d{8}-\d{4}\.swimpack$/;
+const LADD_DAYS = 43; // the same limit as in src/ladd.js
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
 
 async function allowed(req, env) {
@@ -48,37 +53,55 @@ async function tell(env, text) {
 
 async function check(env, now) {
   if (!env.TELEGRAM_TOKEN || !env.TELEGRAM_CHAT) return;
-  const read = async (k) => (await env.BUCKET.get(k))?.json();
-  const month = (await read('index.json'))?.months.at(-1)?.month;
-  if (!month) return;
-  const newest = (await read(`${month}/index.json`)).files.at(-1), age = now - newest.last;
+  const read = async (k) => (await env.PRIVATE.get(k))?.json();
+  const newest = await read('latest.json');
+  if (!newest) return;
+  const age = now - newest.last;
   const was = await read('status.json') ?? { late: false, sent: 0 };
+  const save = (o) => env.PRIVATE.put('status.json', JSON.stringify(Object.assign(was, o)));
   const late = age > env.LATE_MINUTES * 60e3;
   if (late && (!was.late || now - was.sent > 24 * 3600e3)) {
     await tell(env, `swimdump: no new file for ${ago(age)}. The newest one is ${newest.key.split('/').pop()}.\n\nCheck the server: journalctl -u swimdump-collect -u swimdump-pack -n 50\nIf it cannot connect, check that the SWIM subscription is still active.`);
-    await put(env, 'status.json', { late: true, sent: now });
+    await save({ ...was, late: true, sent: now });
   } else if (!late && was.late) {
     await tell(env, `swimdump: files are arriving again. The newest one is ${newest.key.split('/').pop()}.`);
-    await put(env, 'status.json', { late: false, sent: now });
+    await save({ ...was, late: false, sent: now });
+  }
+  // A list is published on the first Thursday of each month and must be applied within five business days.
+  const list = newest.ladd && Math.floor((now - Date.parse(newest.ladd)) / 86400e3);
+  if (list > 35 && now - (was.asked ?? 0) > 24 * 3600e3) {
+    await tell(env, `swimdump: the LADD list in use is ${list} days old. Download the new IndustryLADD list and install it (see the README). After ${LADD_DAYS} days nothing more is published.`);
+    await save({ ...was, late, asked: now });
   }
 }
 
 export default {
-  async scheduled(event, env) { await check(env, event.scheduledTime); },
+  async scheduled(event, env) {
+    // tools/archive.js leaves a note here when it has changed the public files of a month.
+    for (const o of (await env.PRIVATE.list({ prefix: 'reindex/' })).objects) { await reindex(env, o.key.slice(8)); await env.PRIVATE.delete(o.key); }
+    await check(env, event.scheduledTime);
+  },
   async fetch(req, env) {
     const p = new URL(req.url).pathname;
-    if (p === '/' && (req.method === 'GET' || req.method === 'HEAD')) return new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
-    if (!p.startsWith('/upload/') || req.method !== 'PUT') return json({ error: 'not found' }, 404);
+    // While PUBLIC is not "on", nothing but uploads gets through to the bucket.
+    if (env.PUBLIC !== 'on' && !p.startsWith('/upload/')) return new Response('swimdump is offline while the archive is being revised.\n', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '86400' } });
+    if (p === '/' && (req.method === 'GET' || req.method === 'HEAD')) return new Response(page.replace('<!--NOTICE-->', env.NOTICE ? `<p id="notice">${env.NOTICE}</p>` : ''), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+    if (!p.startsWith('/upload/')) return fetch(req); // on to the public bucket
+    if (req.method !== 'PUT') return json({ error: 'not found' }, 404);
     if (!await allowed(req, env)) return json({ error: 'not allowed' }, 403);
-    const key = p.slice(8);
+    const [, kind, key] = /^\/upload\/(private\/|full\/)?(.*)$/.exec(p);
     if (!KEY.test(key)) return json({ error: 'bad key' }, 400);
     const meta = JSON.parse(req.headers.get('x-meta'));
-    let o = await env.BUCKET.put(key, req.body, { onlyIf: { etagDoesNotMatch: '*' }, sha256: meta.sha256, customMetadata: { meta: JSON.stringify(meta) }, httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
+    // Only a file that names a recent LADD list is made public. Anything else is kept privately.
+    const age = (Date.now() - Date.parse(meta.ladd)) / 86400e3, open = !kind && age > -2 && age < LADD_DAYS + 2;
+    const name = open ? key : `${kind ?? 'full/'}${key}`, bucket = open ? env.BUCKET : env.PRIVATE;
+    let o = await bucket.put(name, req.body, { onlyIf: { etagDoesNotMatch: '*' }, sha256: meta.sha256, customMetadata: { meta: JSON.stringify(meta) }, httpMetadata: { contentType: 'application/octet-stream', cacheControl: open ? 'public, max-age=3600' : 'private, no-store' } });
     if (!o) { // already there: fine when it is the same file
-      o = await env.BUCKET.head(key);
+      o = await bucket.head(name);
       if (!o || hex(o.checksums.sha256) !== meta.sha256) return json({ error: 'a different file is stored under this name' }, 409);
     }
-    await reindex(env, key.slice(0, 7));
-    return json({ key, size: o.size, sha256: hex(o.checksums.sha256) });
+    if (open) await reindex(env, key.slice(0, 7));
+    await env.PRIVATE.put('latest.json', JSON.stringify({ key: name, last: meta.last, ladd: meta.ladd ?? null }));
+    return json({ key: name, size: o.size, sha256: hex(o.checksums.sha256) });
   },
 };

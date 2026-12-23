@@ -9,7 +9,7 @@ User=swimdump
 WorkingDirectory=/opt/swimdump
 ExecStart=/usr/bin/node src/pack.js
 EnvironmentFile=/etc/swimdump/pack.env
-Environment=SPOOL_DIR=/var/lib/swimdump/raw TMP_DIR=/var/lib/swimdump/tmp
+Environment=SPOOL_DIR=/var/lib/swimdump/raw TMP_DIR=/var/lib/swimdump/tmp LADD_DIR=/var/lib/swimdump/ladd
 StateDirectory=swimdump
 Restart=always
 RestartSec=10

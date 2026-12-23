@@ -1,5 +1,9 @@
-// Turns finished half hours of the spool into archive files: compress, decompress again and
-// compare, upload, and only then delete the raw files.
+// Turns finished half hours of the spool into archive files: take out the aircraft on the LADD
+// list, compress, decompress again and compare, upload, and only then delete the raw files.
+//
+// Each half hour becomes a public file without the listed aircraft and a private file with the
+// original of every message that had something taken out. Without a current list nothing is
+// published: the whole half hour goes to the private store as "full", to be split later.
 //   node src/pack.js          run for ever
 //   node src/pack.js --once   pack what is ready and exit
 import crypto from 'node:crypto';
@@ -8,7 +12,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
+import { Filter, Guard, Lists } from './ladd.js';
 import { PERIOD, ready, slotOfStamp } from './spool.js';
 
 const SWIMPACK = process.env.SWIMPACK || 'swimpack';
@@ -89,19 +95,50 @@ export async function* merged(files) {
   if (size) yield Buffer.concat(out);
 }
 
-/** Compress `files` (gzipped JSON lines) into `out` and prove that it restores exactly. */
-export async function pack(stamp, files, out) {
+/** Compress `blocks` of lines into `out` and prove that it restores exactly. `guard` sees the restored data. */
+export async function pack(stamp, blocks, out, guard) {
   const from = slotOfStamp(stamp) * PERIOD, m = new Meter(from);
   await run(['c', '-', out], (async function* () {
-    for await (const b of merged(files)) { m.add(b); yield b; }
+    for await (const b of blocks) if (b.length) { m.add(b); yield b; }
   })());
   const last = m.last;
   m.time(from + PERIOD);
   const raw = m.sha.digest('hex'), back = crypto.createHash('sha256');
-  await run(['d', out, '-'], null, (b) => back.update(b));
+  let bad = null;
+  await run(['d', out, '-'], null, (b) => { back.update(b); try { guard?.add(b); } catch (e) { bad ??= e; } });
+  if (bad) throw bad;
   if (back.digest('hex') !== raw) throw new Error(`${stamp}: the compressed file does not restore the original`);
   const packed = fs.readFileSync(out);
   return { packed, meta: { messages: m.messages, first: m.first, last, rawBytes: m.bytes, rawSha256: raw, sha256: crypto.createHash('sha256').update(packed).digest('hex'), gaps: m.gaps } };
+}
+
+/** Split a half hour by the LADD list `lists` and pack both parts. `source()` gives its blocks of
+    whole lines, and is read twice. `refs` holds the flight numbers of withheld flights, and grows.
+    Returns { open, closed }; `closed` is null when nothing was withheld. */
+export async function packSplit(stamp, source, lists, refs, tmp) {
+  const names = lists.names(slotOfStamp(stamp) * PERIOD), filter = new Filter(names, refs), ladd = lists.current();
+  if (!ladd) throw new Error('there is no current LADD list');
+  for await (const b of source()) filter.learn(b);
+  for (const r of filter.refs) refs.add(r);
+  const side = path.join(tmp, `${stamp}.closed.gz`), out = path.join(tmp, `${stamp}.swimpack`), gz = zlib.createGzip({ level: 1 });
+  try {
+    const saved = pipeline(gz, fs.createWriteStream(side, { mode: 0o600 }));
+    saved.catch(() => {});
+    let any = false;
+    const open = await pack(stamp, (async function* () {
+      for await (const b of source()) {
+        const r = filter.split(b);
+        if (r.closed) { any = true; if (!gz.write(r.closed)) await Promise.race([once(gz, 'drain'), saved]); }
+        yield r.open;
+      }
+    })(), out, new Guard(names));
+    gz.end(); await saved;
+    open.meta.ladd = ladd;
+    if (!any) return { open, closed: null };
+    const closed = await pack(stamp, fs.createReadStream(side).pipe(zlib.createGunzip()), out);
+    closed.meta.ladd = ladd;
+    return { open, closed };
+  } finally { gz.destroy(); for (const f of [side, out]) fs.rmSync(f, { force: true }); }
 }
 
 export async function upload(key, packed, meta) {
@@ -115,15 +152,41 @@ export async function upload(key, packed, meta) {
   if (got.size !== packed.length || got.sha256 !== meta.sha256) throw new Error(`upload of ${key}: stored object differs`);
 }
 
-async function packReady(dir, tmp) {
+// The flight numbers of flights withheld in the last two days, so that a flight that goes on
+// under another call sign in the next half hour stays withheld.
+function openRefs(file) {
+  const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  return {
+    since: (slot) => new Set(Object.keys(all).filter((r) => slot - all[r] < 96)),
+    save(refs, slot, seen) {
+      for (const r of refs) if (!seen.has(r) || !(r in all)) all[r] = slot;
+      for (const r in all) if (slot - all[r] >= 96) delete all[r];
+      fs.writeFileSync(file + '.new', JSON.stringify(all), { mode: 0o600 }); fs.renameSync(file + '.new', file);
+    },
+  };
+}
+
+async function packReady(dir, tmp, laddDir) {
   let failed = 0;
   for (const { stamp, files } of ready(dir)) {
-    const out = path.join(tmp, `${stamp}.swimpack`), t = Date.now();
+    const out = path.join(tmp, `${stamp}.swimpack`), t = Date.now(), slot = slotOfStamp(stamp);
     try {
-      const { packed, meta } = await pack(stamp, files, out);
-      await upload(keyOf(stamp), packed, meta);
+      const lists = new Lists(laddDir);
+      let packed, meta, note = 'held back whole, as there is no current LADD list';
+      if (lists.current()) {
+        const known = openRefs(path.join(tmp, 'withheld.json')), before = known.since(slot), refs = new Set(before);
+        const { open, closed } = await packSplit(stamp, () => merged(files), lists, refs, tmp);
+        known.save(refs, slot, before);
+        // The private part goes first: should the second upload fail, nothing is lost or shown.
+        if (closed) await upload(`private/${keyOf(stamp)}`, closed.packed, closed.meta);
+        await upload(keyOf(stamp), open.packed, open.meta);
+        ({ packed, meta } = open); note = `${closed?.meta.messages ?? 0} messages withheld or trimmed`;
+      } else {
+        ({ packed, meta } = await pack(stamp, merged(files), out));
+        await upload(`full/${keyOf(stamp)}`, packed, meta);
+      }
       for (const f of files) fs.unlinkSync(f);
-      console.log(`[pack] ${stamp}: ${meta.messages} messages, ${(meta.rawBytes / 1e6).toFixed(0)} MB -> ${(packed.length / 1e6).toFixed(2)} MB, ${meta.gaps.length} gaps, ${((Date.now() - t) / 1000).toFixed(0)} s`);
+      console.log(`[pack] ${stamp}: ${meta.messages} messages, ${(meta.rawBytes / 1e6).toFixed(0)} MB -> ${(packed.length / 1e6).toFixed(2)} MB, ${meta.gaps.length} gaps, ${note}, ${((Date.now() - t) / 1000).toFixed(0)} s`);
     } catch (e) {
       failed++;
       console.error(`[pack] ${stamp}: ${e.message}${e.cause ? ` (${e.cause.message || e.cause})` : ''}; raw files kept, will retry`);
@@ -134,11 +197,11 @@ async function packReady(dir, tmp) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const k of ['UPLOAD_URL', 'UPLOAD_SECRET']) if (!process.env[k]) { console.error(`missing ${k}`); process.exit(2); }
-  const dir = process.env.SPOOL_DIR || 'data/raw', tmp = process.env.TMP_DIR || 'data/tmp';
+  const dir = process.env.SPOOL_DIR || 'data/raw', tmp = process.env.TMP_DIR || 'data/tmp', ladd = process.env.LADD_DIR || 'data/ladd';
   fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(tmp, { recursive: true });
-  if (process.argv.includes('--once')) process.exit(await packReady(dir, tmp) ? 1 : 0);
+  if (process.argv.includes('--once')) process.exit(await packReady(dir, tmp, ladd) ? 1 : 0);
   for (;;) {
-    const failed = await packReady(dir, tmp);
+    const failed = await packReady(dir, tmp, ladd);
     await new Promise((r) => setTimeout(r, failed ? 120e3 : 15e3));
   }
 }

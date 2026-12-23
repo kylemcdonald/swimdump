@@ -61,7 +61,8 @@ const fp = new solace.SolclientFactoryProperties();
 fp.profile = solace.SolclientFactoryProfiles.version10;
 solace.SolclientFactory.init(fp);
 solace.SolclientFactory.setLogLevel(solace.LogLevel.WARN);
-const session = solace.SolclientFactory.createSession({ ...cfg, connectRetries: 5, reconnectRetries: 30, reconnectRetryWaitInMsecs: 1000, keepAliveIntervalInMsecs: 2500, keepAliveIntervalsLimit: 3 });
+const session = solace.SolclientFactory.createSession({ ...cfg, compressionLevel: 1, // the FAA requires compression, and the library has it off by default
+  connectRetries: 5, reconnectRetries: 30, reconnectRetryWaitInMsecs: 1000, keepAliveIntervalInMsecs: 2500, keepAliveIntervalsLimit: 3 });
 
 const S = solace.SessionEventCode, C = solace.MessageConsumerEventName;
 session.on(S.UP_NOTICE, () => {
