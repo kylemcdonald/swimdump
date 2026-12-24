@@ -4,7 +4,7 @@
 // Each half hour becomes a public file without the listed aircraft and a private file with the
 // original of every message that had something taken out. Without a current list nothing is
 // published: the whole half hour goes to the private store as "full", to be split later.
-//   node src/pack.js          run for ever
+//   node src/pack.js          run for ever, and look for a new LADD list every hour
 //   node src/pack.js --once   pack what is ready and exit
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { Filter, Guard, Lists } from './ladd.js';
+import { sync } from './source.js';
 import { PERIOD, ready, slotOfStamp } from './spool.js';
 
 const SWIMPACK = process.env.SWIMPACK || 'swimpack';
@@ -200,7 +201,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dir = process.env.SPOOL_DIR || 'data/raw', tmp = process.env.TMP_DIR || 'data/tmp', ladd = process.env.LADD_DIR || 'data/ladd';
   fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(tmp, { recursive: true });
   if (process.argv.includes('--once')) process.exit(await packReady(dir, tmp, ladd) ? 1 : 0);
-  for (;;) {
+  for (let next = 0; ;) {
+    if (Date.now() >= next) {
+      next = Date.now() + 3600e3;
+      try { for (const d of await sync(ladd)) console.log(`[ladd] new list of ${d}`); }
+      catch (e) { console.error(`[ladd] ${e.message}${e.cause ? ` (${e.cause.message || e.cause})` : ''}`); } // the lists on disk stay in use
+    }
     const failed = await packReady(dir, tmp, ladd);
     await new Promise((r) => setTimeout(r, failed ? 120e3 : 15e3));
   }

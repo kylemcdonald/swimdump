@@ -99,10 +99,10 @@ async function check(env, now) {
     await tell(env, `swimdump: files are arriving again. The newest one is ${newest.key.split('/').pop()}.`);
     await save({ ...was, late: false, sent: now });
   }
-  // A list is published on the first Thursday of each month and must be applied within five business days.
+  // The packer fetches a new list every week. An old one means that none came, or that it was refused.
   const list = newest.ladd && Math.floor((now - Date.parse(newest.ladd)) / 86400e3);
-  if (list > 35 && now - (was.asked ?? 0) > 24 * 3600e3) {
-    await tell(env, `swimdump: the LADD list in use is ${list} days old. Download the new IndustryLADD list and install it (see the README). After ${LADD_DAYS} days nothing more is published.`);
+  if (list > 14 && now - (was.asked ?? 0) > 24 * 3600e3) {
+    await tell(env, `swimdump: the LADD list in use is ${list} days old. Check https://github.com/Jxck-S/FAA-LADD-Archive and the server: journalctl -u swimdump-pack | grep ladd. After ${LADD_DAYS} days nothing more is published.`);
     await save({ ...was, late, asked: now });
   }
 }

@@ -10,14 +10,20 @@ const DAY = 86400e3;
 // are allowed to apply it. Past that nothing may be published.
 export const MAX_AGE = 43 * DAY;
 
+// Letters and digits, like N123AB. The other names (CGUWT, or 1001 for 10+01) are also names of
+// fixes and airports, or plain numbers, so they count only where a message gives a call sign.
+const mixed = (s) => s.length > 2 && /[A-Z]/.test(s) && /\d/.test(s);
+
 /** The registrations and call signs in a list, whatever its columns are. */
 export function parseList(text, min = 1000) {
   const names = new Set();
-  for (const cell of text.toUpperCase().split(/[\s,;|"]+/)) {
-    const s = cell.replace(/-/g, '');
-    if (/^[A-Z0-9]{3,8}$/.test(s) && /[A-Z]/.test(s) && /\d/.test(s)) names.add(s);
+  const body = text.toUpperCase().replace(/^\uFEFF?[^\n]*\b(?:REGISTRATION|CALL ?SIGN|TAIL|AIRCRAFT)\b[^\n]*(?:\n|$)/, ''); // column names
+  for (const cell of body.split(/[\s,;|"]+/)) {
+    const s = cell.replace(/[-+]/g, '');
+    if (/^[A-Z0-9]{2,8}$/.test(s)) names.add(s);
   }
-  if (names.size < min) throw new Error(`the LADD list has only ${names.size} names: is it the right file?`);
+  const n = [...names].filter(mixed).length; // a page of text has few of these
+  if (n < min) throw new Error(`the LADD list has only ${n} names: is it the right file?`);
   return names;
 }
 
@@ -69,11 +75,16 @@ export class Filter {
 
   /** Is this call sign listed, as it is or with a prefix (LN123AB and TN123AB are N123AB)? */
   listed(s) {
-    s = s.trim().toUpperCase().replace(/-/g, '');
-    if (this.names.has(s)) return true;
-    for (const k of [1, 2]) if (s[k] === 'N' && this.names.has(s.slice(k))) return true;
+    s = s.trim().toUpperCase().replace(/[-+]/g, '');
+    return this.names.has(s) || this.#prefixed(s);
+  }
+  #prefixed(s) {
+    // Two letters only before a longer one: LAN1 is an airline's flight, not N1.
+    for (const k of [1, 2]) if (s[k] === 'N' && /^N\d/.test(s.slice(k)) && s.length > 2 * k && this.names.has(s.slice(k))) return true;
     return false;
   }
+  /** Is this word from any other place a listed aircraft? */
+  #named(w) { w = w.toUpperCase(); return mixed(w) && this.names.has(w) || this.#prefixed(w); }
 
   /** Quick look for words that may be listed. Calls `found` with the position of each. */
   #scan(b, found) {
@@ -82,7 +93,7 @@ export class Filter {
     for (let i = 0; i <= n; i++) {
       const c = i < n ? UP[b[i]] : 0;
       if (c) { h0 = step(h0, c); if (len > 0) h1 = step(h1, c); if (len > 1) h2 = step(h2, c); len++; continue; }
-      if (len > 2 && len < 12 && (T[slotOf(h0)] | T[slotOf(h1)] | T[slotOf(h2)])) {
+      if (len > 1 && len < 12 && (T[slotOf(h0)] | T[slotOf(h1)] | T[slotOf(h2)])) {
         const w = b.latin1Slice(i - len, i);
         if (this.refs.has(w) || this.listed(w)) found(i - 1);
       }
@@ -97,7 +108,7 @@ export class Filter {
   }
   #hit(s) {
     if (this.#byId(s)) return true;
-    for (const [w] of s.replace(PLACES, '<').matchAll(TOKEN)) if (w.length < 12 && this.listed(w)) return true;
+    for (const [w] of s.replace(PLACES, '<').matchAll(TOKEN)) if (w.length < 12 && this.#named(w)) return true;
     return false;
   }
 
@@ -171,9 +182,10 @@ export class Guard {
   constructor(names) { this.names = names; this.rest = ''; }
   add(b) {
     const s = this.rest + b.toString('latin1');
-    for (const m of s.matchAll(/(?:acid=\\"|aircraftId>|flightId>)\s*([A-Za-z0-9-]+)/g)) {
+    // Only whole call signs: one that is cut at the end of a block is seen again with the next.
+    for (const m of s.matchAll(/(?:acid=\\"|aircraftId>|flightId>)\s*([A-Za-z0-9-]+)(?=[^A-Za-z0-9-])/g)) {
       const id = m[1].toUpperCase().replaceAll('-', ''), n = /N[1-9]\d{0,4}[A-Z]{0,2}$/.exec(id);
-      if (this.names.has(id) || n && id.length - n[0].length < 3 && this.names.has(n[0])) throw new Error('a listed aircraft is still in the public data');
+      if (this.names.has(id) || n && id.length - n[0].length < (n[0].length > 2 ? 3 : 2) && this.names.has(n[0])) throw new Error('a listed aircraft is still in the public data');
     }
     this.rest = s.slice(-64);
   }

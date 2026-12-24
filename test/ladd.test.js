@@ -56,6 +56,35 @@ test('facilities, airways and routes that look like a registration are left alon
   assert.deepEqual(split([l]), { open: l, closed: '' });
 });
 
+test('names without digits or without letters count only as a call sign', () => {
+  const names = parseList('10+01\r\nCGUWT\r\nC-GABC\r\nXY\r\nN123AB\r\n', 1);
+  assert.deepEqual([...names], ['1001', 'CGUWT', 'CGABC', 'XY', 'N123AB']);
+  const run = (l) => { const f = new Filter(names), b = Buffer.from(l); f.learn(b); const r = f.split(b); new Guard(names).add(r.open); return r.open.toString(); };
+  for (const id of ['CGUWT', 'CGABC', '1001', 'XY']) for (const u of [flt, tmi]) assert.equal(run(line(u('SWA1', 5) + u(id, 6))), line(u('SWA1', 5)), id);
+  assert.equal(run(line('<f:aircraftIdAny><f:aircraftId>CGUWT</f:aircraftId></f:aircraftIdAny>')), '');
+  const l = line(flt('SWA1', 1, '<x:fix>CGUWT</x:fix><x:waypoint>XY</x:waypoint><x:numberMsgs>1001</x:numberMsgs><x:airport>CGABC</x:airport>'));
+  assert.equal(run(l), l);
+  for (const id of ['CGUW', 'XCGUWT', 'CGUWTA']) assert.equal(run(line(flt(id))), line(flt(id)), id);
+});
+
+test('an airline flight like LAN1 is not the registration N1, for the filter and the guard alike', () => {
+  const names = new Set(['N1', 'N12']), f = new Filter(names), l = line(flt('LAN1', 5) + flt('FIN1', 6));
+  for (const [id, is] of [['N1', true], ['LN1', true], ['LAN1', false], ['N12', true], ['TN12', true], ['MLN12', true]]) {
+    assert.equal(f.listed(id), is, id);
+    const g = () => new Guard(names).add(Buffer.from(line(flt(id))));
+    if (is) assert.throws(g, undefined, id); else g();
+  }
+  const b = Buffer.from(l); f.learn(b);
+  assert.equal(f.split(b).open.toString(), l);
+});
+
+test('the guard finds the same wherever the data is cut', () => {
+  const names = new Set(['N1', 'N123AB', 'DAL']), fine = Buffer.from(line(flt('N1234') + flt('DAL123') + tmi('N123A'))), bad = Buffer.from(line(flt('SWA1') + tmi('N123AB')));
+  const feed = (b, at) => { const g = new Guard(names); g.add(b.subarray(0, at)); g.add(b.subarray(at)); };
+  for (let i = 0; i <= fine.length; i++) feed(fine, i);
+  for (let i = 0; i <= bad.length; i++) assert.throws(() => feed(bad, i), undefined, String(i));
+});
+
 test('the guard notices a listed call sign, also across two blocks', () => {
   const b = Buffer.from(line(flt('LN123AB'))), at = b.indexOf('123AB');
   assert.throws(() => new Guard(LIST).add(b));

@@ -37,17 +37,15 @@ swimpack d 20261221-1400.swimpack 20261221-1400.jsonl
 `src/ladd.js` compares every message with the FAA's list of registrations and call signs:
 
 - Each flight in a message is checked on its own and cut out if it is listed. If a listed aircraft is named anywhere else in a message, such as in an advisory, the whole message is withheld.
+- Names without digits, such as the Canadian `CGUWT`, count only where a message gives a call sign, because route fixes and airports have names like that too.
 - Prefixes count (`LN123AB` is `N123AB`), and so do padded flight numbers. A flight that changes its call sign stays withheld.
 - The untouched original of every withheld or trimmed message goes into a second file, in a private bucket without a public address.
 - A second, separate check reads the finished public file and stops the upload if it finds a listed call sign.
-- Without a list, or with one older than 43 days, nothing is published. Half hours are then kept whole in the private bucket. The Worker enforces this too, and sends a Telegram reminder when the list is over 35 days old.
+- Without a list, or with one older than 43 days, nothing is published. Half hours are then kept whole in the private bucket. The Worker enforces this too, and sends a Telegram message when the list is over 14 days old.
 
-The FAA publishes a new list on the first Thursday of each month, and it must be applied within five business days:
+The lists come from [FAA-LADD-Archive](https://github.com/Jxck-S/FAA-LADD-Archive), which commits each weekly list as the FAA sends it out. `src/source.js` looks for a new one every hour and saves it as `/var/lib/swimdump/ladd/YYYY-MM-DD.txt`, for use from the next half hour on. The older ones are kept: what was recorded while an aircraft was listed stays private. A list that has lost more than 5% of the names is refused, because an incomplete list would make listed aircraft public; the one before stays in use until a corrected one appears.
 
-1. Download "IndustryLADD" from the FAA's ADX portal. Access is given by the LADD office.
-2. Save it as `data/ladd/YYYY-MM-DD.csv`, with the day it was published. Keep the older ones: what was recorded while an aircraft was listed stays private. Never commit or publish a list.
-3. `deploy/ladd.sh user@host` copies the lists to the server, which uses them from the next half hour on.
-4. `node tools/archive.js` splits the half hours that were held back, and filters the older public files again. It needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, so run it on your own computer. Try `--dry-run` first.
+Files that are already public are not filtered again by themselves. `node tools/archive.js` does that with the newest list, and also splits half hours that were held back. It needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, so run it on your own computer. Try `--dry-run` first.
 
 ## Services
 

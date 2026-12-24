@@ -5,20 +5,23 @@
 // - Half hours that were held back whole (full/ in the private bucket) are split and published.
 // - Public files made with an older list are put together with their private part again and split
 //   by the newest list, as aircraft that join the list must also disappear from older data.
-// The lists are read from <dir>/ladd. Everything can be interrupted and started again.
+// The lists are kept in <dir>/ladd and brought up to date first. Everything can be interrupted and started again.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { Filter, Lists } from '../src/ladd.js';
 import { packSplit } from '../src/pack.js';
+import { sync } from '../src/source.js';
 import { PERIOD, slotOfStamp } from '../src/spool.js';
 import { bucket } from './r2.js';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i < 0 ? d : process.argv[i + 1]; };
 const dir = arg('--dir', 'data'), jobs = +arg('--jobs', 4), dry = process.argv.includes('--dry-run');
 const open = bucket(process.env.PUBLIC_BUCKET || 'swimdump'), closed = bucket(process.env.PRIVATE_BUCKET || 'swimdump-private');
-const lists = new Lists(path.join(dir, 'ladd')), tmp = path.join(dir, 'tmp'), current = lists.current();
+if (isMainThread) await sync(path.join(dir, 'ladd'));
+const lists = new Lists(path.join(dir, 'ladd')), tmp = path.join(dir, 'tmp', 'archive'), current = lists.current();
 if (!current) { console.error(`There is no current LADD list in ${dir}/ladd.`); process.exit(1); }
 fs.mkdirSync(tmp, { recursive: true });
 
@@ -64,6 +67,39 @@ async function fetchTo(b, key, name) {
   return file;
 }
 
+// ---------- one half hour, in a worker thread ----------
+
+const partsOf = (w) => ['a', 'b'].map((x) => path.join(tmp, `${stampOf(w.key)}.${x}`));
+const sourceOf = (w) => { const [a, b] = partsOf(w); return () => (fs.existsSync(b) ? joined(a, b) : blocks(a)); };
+
+/** Fetch a half hour and return the flight numbers of its withheld flights. */
+async function learn(w) {
+  const s = stampOf(w.key);
+  for (const f of partsOf(w)) fs.rmSync(f, { force: true });
+  if (!await fetchTo(w.full ? closed : open, (w.full ? 'full/' : '') + w.key, `${s}.a`)) throw new Error('it is gone');
+  if (!w.full) await fetchTo(closed, `private/${w.key}`, `${s}.b`);
+  const f = new Filter(lists.names(slotOfStamp(s) * PERIOD));
+  for await (const b of sourceOf(w)()) f.learn(b);
+  return [...f.refs];
+}
+/** Split it and store both parts. The held file goes last, when both are known to be stored. */
+async function split(w, refs) {
+  const r = await packSplit(stampOf(w.key), sourceOf(w), lists, new Set(refs), tmp);
+  if (r.closed) await closed.put(`private/${w.key}`, r.closed.packed, r.closed.meta);
+  await open.put(w.key, r.open.packed, r.open.meta, 'public, max-age=3600');
+  if (w.full) await closed.delete(`full/${w.key}`);
+  return `${r.open.meta.messages} public, ${r.closed?.meta.messages ?? 0} withheld or trimmed`;
+}
+
+if (!isMainThread) {
+  parentPort.on('message', async (w) => {
+    try { parentPort.postMessage({ ok: await (workerData ? split(w, workerData) : learn(w)) }); } catch (e) { parentPort.postMessage({ error: e.message }); }
+  });
+  await new Promise(() => {}); // until the main thread ends it
+}
+
+// ---------- all of them ----------
+
 const work = (await closed.list('full/')).filter(isFile).map((k) => ({ key: k.slice(5), full: true }));
 const held = new Set(work.map((w) => w.key));
 await each((await open.list()).filter((k) => isFile(k) && !held.has(k)), async (key) => {
@@ -73,28 +109,25 @@ work.sort((a, b) => (a.key < b.key ? -1 : 1));
 console.log(`${work.filter((w) => w.full).length} held half hours to split, ${work.filter((w) => !w.full).length} files to filter again with the list of ${current}`);
 if (dry || !work.length) process.exit(0);
 
+/** Give each item to one of `jobs` threads; `done(item, result, error)` gets what comes back. */
+async function threads(items, data, done) {
+  const q = [...items];
+  await Promise.all(Array.from({ length: Math.min(jobs, q.length) }, async () => {
+    const t = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), workerData: data });
+    try { while (q.length) { const w = q.shift(); t.postMessage(w); const [m] = await once(t, 'message'); done(w, m.ok, m.error); } } finally { await t.terminate(); }
+  }));
+}
+
 // First collect the flight numbers of withheld flights from all files, then split.
 const refs = new Set(), months = new Set(); let failed = 0;
-await each(work, async (w) => {
-  const s = stampOf(w.key);
-  w.a = await fetchTo(w.full ? closed : open, (w.full ? 'full/' : '') + w.key, `${s}.a`);
-  w.b = w.full ? null : await fetchTo(closed, `private/${w.key}`, `${s}.b`);
-  w.source = () => (w.b ? joined(w.a, w.b) : blocks(w.a));
-  const f = new Filter(lists.names(slotOfStamp(s) * PERIOD));
-  for await (const b of w.source()) f.learn(b);
-  for (const r of f.refs) refs.add(r);
+await threads(work, null, (w, r, error) => {
+  if (error) throw new Error(`${w.key}: ${error}`); // without all flight numbers nothing is split
+  for (const x of r) refs.add(x);
 });
 console.log(`${refs.size} flights to withhold`);
-await each(work, async (w) => {
-  try {
-    const r = await packSplit(stampOf(w.key), w.source, lists, refs, tmp);
-    if (r.closed) await closed.put(`private/${w.key}`, r.closed.packed, r.closed.meta);
-    await open.put(w.key, r.open.packed, r.open.meta, 'public, max-age=3600');
-    if (w.full) await closed.delete(`full/${w.key}`);
-    months.add(w.key.slice(0, 7));
-    console.log(`${w.key}: ${r.open.meta.messages} public, ${r.closed?.meta.messages ?? 0} withheld or trimmed`);
-  } catch (e) { failed++; console.error(`${w.key}: ${e.message}; left as it was`); }
-  for (const f of [w.a, w.b]) if (f) fs.rmSync(f, { force: true });
+await threads(work, [...refs], (w, r, error) => {
+  if (error) { failed++; console.error(`${w.key}: ${error}; left as it was`); } else { months.add(w.key.slice(0, 7)); console.log(`${w.key}: ${r}`); }
+  for (const f of partsOf(w)) fs.rmSync(f, { force: true });
 });
 // The Worker rebuilds the lists of these months within 15 minutes.
 for (const m of months) await closed.put(`reindex/${m}`, Buffer.from('{}'));
