@@ -2,7 +2,7 @@
 
 An independent, continuous archive of messages about flights and traffic flow in US airspace, at **https://swimdump.iyoiyo.studio**.
 
-It listens to a SWIM queue (the TFMS flight, flow and status messages) around the clock, takes out the aircraft whose owners asked for privacy, compresses each half hour with [swimpack](https://github.com/kylemcdonald/swimpack), and stores the files in a public Cloudflare R2 bucket.
+It listens to a SWIM queue (the TFMS flight, flow and status messages) around the clock, takes out the aircraft whose owners asked for privacy, compresses each half hour with [swimpack](https://github.com/kylemcdonald/swimpack), and stores the files in a public Cloudflare R2 bucket. [swimmap](https://github.com/kylemcdonald/swimmap) shows the same feed live, at https://swimmap.iyoiyo.studio.
 
 ## Terms of use
 

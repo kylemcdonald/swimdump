@@ -11,9 +11,9 @@
     { "pattern": "swimdump.iyoiyo.studio/*", "zone_name": "iyoiyo.studio" }
   ],
   "triggers": { "crons": ["*/15 * * * *"] },
-  "vars": { "LATE_MINUTES": "75", "PUBLIC": "off",
+  "vars": { "LATE_MINUTES": "75", "PUBLIC": "on",
     // Shown at the top of the page. Announce planned interruptions here.
-    "NOTICE": "Private for now, so please do not share the password." },
+    "NOTICE": "" },
   "rules": [{ "type": "Text", "globs": ["**/*.html"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "swimdump" }, { "binding": "PRIVATE", "bucket_name": "swimdump-private" }]
 }
